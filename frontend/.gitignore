@@ -11,6 +11,7 @@ coverage
 .env.*
 !.env.example
 !.env.test
+!.env.production
 
 # Rapports et caches
 vitest-results

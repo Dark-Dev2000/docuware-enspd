@@ -109,8 +109,13 @@ VITE_API_URL=http://localhost:8000/api/v1
 VITE_USE_MOCKS=false
 ```
 
-En production (Vercel), renseigner `VITE_API_URL` avec l'URL du back-end
-déployé (ex. `https://<back>.vercel.app/api/v1`) et `VITE_USE_MOCKS=false`.
+En production (Vercel, **mono-projet mode services**) : front et API sont
+servis depuis le même domaine — le `vercel.json` racine route `/api/(.*)`
+vers le service backend. Le build de production lit automatiquement
+`.env.production` (versionné) : `VITE_API_URL=/api/v1` (chemin relatif,
+sans CORS) et `VITE_USE_MOCKS=false`. Pour une prévisualisation locale du
+build de production avec l'application de démonstration, créer un
+`.env.production.local` (ignoré par Git) avec `VITE_USE_MOCKS=true`.
 
 ---
 
@@ -166,6 +171,10 @@ Critères attendus :
 ## 9. Déploiement (rappel)
 
 Le front est une application **statique** : `npm run build` produit `dist/`.
-Sur **Vercel** : cadre « Vite », build `npm run build`, sortie `dist`,
-variables `VITE_API_URL` et `VITE_USE_MOCKS` définies dans le projet.
+Sur **Vercel**, il est déployé comme service `frontend` du **même projet**
+que le backend (voir `vercel.json` racine et
+[`backend/DEPLOYMENT.md`](../backend/DEPLOYMENT.md) § 2.4) : cadre « Vite »,
+build `npm run build`, sortie `dist`. Le build de production fixe
+`VITE_API_URL=/api/v1` et `VITE_USE_MOCKS=false` via `.env.production`
+(overridables en variables de projet Vercel si besoin).
 Aucun secret côté front : ces deux variables sont **publiques** par nature.

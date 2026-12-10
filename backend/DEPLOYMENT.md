@@ -1,8 +1,9 @@
 # DEPLOYMENT — Vercel serverless + Neon (plan B : Railway)
 
-Chaîne complète : **Front React (Vercel)** → **API Django (Vercel
-serverless)** → **PostgreSQL Neon** + **stockage objet privé Cloudflare R2**
-+ **microservice OCR (FastAPI + PaddleOCR, hors Vercel)**.
+Chaîne complète : **Front React + API Django dans UN SEUL projet Vercel
+(mode services, même origine)** → **PostgreSQL Neon** + **stockage objet
+privé Cloudflare R2** + **microservice OCR (FastAPI + PaddleOCR, hors
+Vercel)**.
 
 ## 1. Architecture et contraintes serverless respectées
 
@@ -12,7 +13,7 @@ serverless)** → **PostgreSQL Neon** + **stockage objet privé Cloudflare R2**
 | Pas de processus persistant | Crons via **Vercel Cron** → `GET /cron/purge-rejets` et `GET /cron/relance-moderateurs` (Bearer CRON_SECRET). |
 | Limite de taille du corps | Plateau **18 Mo** (B2) + **mode bêta corps étendu activé** (variable `VERCEL_BODY_SIZE_LIMIT`, runtime Python, mémoire 4 Go). |
 | PaddleOCR impossible sur Vercel | Microservice OCR **séparé** ; le backend n'a aucune dépendance PaddleOCR (RB16). |
-| Fichiers statiques admin | **whitenoise** + `collectstatic` au build. |
+| Fichiers statiques admin | **whitenoise** ; `collectstatic` lancé automatiquement par le preset Django (STATIC_ROOT configuré). |
 | Cold starts / fonction courte | Logique métier sans process long ; les emails sont envoyés de façon best-effort (échec journalisé sans casser l'opération). |
 
 ## 2. Étapes de déploiement Vercel
@@ -47,23 +48,40 @@ service lance PaddleOCR sur le PDF (1 à 20 pages, une page par photo — P3).
 Tant que `OCR_SERVICE_URL` est vide, les scans restent fonctionnels : le
 dépôt est créé et le job passe `ECHEC` **sans casser le dépôt**.
 
-### 2.4 Projet Vercel
-1. Importer le dépôt ; **Root Directory = `backend/`**.
-2. Framework preset : *Other* ; build : `pip install -r requirements.txt`
-   (l'install des fonctions utilise `requirements.txt` automatiquement) ;
-   `python manage.py collectstatic --noinput` via un build hook ou dans le
-   script de build si utilisé (whitenoise sert les statiques).
-3. Runtime **Python** ; **Extended Body Size (beta) activé**, mémoire 4 Go
+### 2.4 Projet Vercel (mono-projet, mode services)
+1. Importer le dépôt **sans choisir de Root Directory** : le
+   `vercel.json` à la racine définit les deux services — `backend`
+   (`root: backend`, framework `django`) et `frontend` (`root: frontend`,
+   framework `vite`). Le preset Django détecte `manage.py`, l'entrypoint
+   via `WSGI_APPLICATION = config.wsgi.application`, installe
+   `requirements.txt` et lance `collectstatic` automatiquement.
+2. Routage public (rewrites racine, ordre significatif) :
+   `/api/(.*)`, `/admin/(.*)` (admin Django — P5) et `/media-prive/(.*)`
+   → service `backend`, puis `/(.*)` → service `frontend` (SPA). Le
+   service reçoit le chemin d'origine : le backend voit `/api/v1/…`,
+   **aucune adaptation d'URL dans le code**.
+3. Services internes : **aucun binding** — le front est statique et
+   appelle l'API en même origine (`/api/v1`, défaut du build via
+   `frontend/.env.production`) ; le backend n'appelle aucun service du
+   projet (e-mails vers `URL_FRONT`, OCR externe via `OCR_SERVICE_URL`).
+4. Crons **au niveau projet** (clé `crons` du vercel.json racine) : les
+   GET planifiés suivent la table de routage et atteignent le backend
+   via `/api/v1/cron/…`, avec `Authorization: Bearer CRON_SECRET`
+   (envoyer la variable `CRON_SECRET` sur le projet).
+5. **Extended Body Size (beta) activé**, mémoire 4 Go
    (requis pour les dépôts 18 Mo — B2).
-4. `vercel.json` fourni (handler `config/wsgi.py`, rewrites → wsgi, crons
-   quotidiens 3 h et 4 h UTC).
-5. Variables d'environnement du projet Vercel (jamais dans le dépôt) :
+6. Variables d'environnement du projet Vercel (jamais dans le dépôt) :
    `DJANGO_ENV=prod`, `DJANGO_SETTINGS_MODULE=config.settings.prod`,
-   `SECRET_KEY`, `DATABASE_URL`, `ALLOWED_HOSTS`,
-   `CORS_ALLOWED_ORIGINS` (origines exactes du front),
-   `CSRF_TRUSTED_ORIGINS`, `STOCKAGE_MODE=s3`, `STORAGE_*`, `EMAIL_*`,
-   `EMAIL_DOMAINS`, `MATRICULE_REGLES` (optionnel), `URL_FRONT`,
-   `URL_API_LOCALE`, `CRON_SECRET`, `OCR_SERVICE_URL`, `OCR_SERVICE_KEY`.
+   `SECRET_KEY`, `DATABASE_URL`, `ALLOWED_HOSTS` (le domaine de déploiement),
+   `CSRF_TRUSTED_ORIGINS` (le même domaine — indispensable au login
+   `/admin`), `STOCKAGE_MODE=s3`, `STORAGE_*`, `EMAIL_*`,
+   `EMAIL_DOMAINS`, `MATRICULE_REGLES` (optionnel), `URL_FRONT`
+   (le domaine du site, ex. `https://<domaine>`), `URL_API_LOCALE`,
+   `CRON_SECRET`, `OCR_SERVICE_URL`, `OCR_SERVICE_KEY`.
+   Côté front : `VITE_USE_MOCKS=false` et `VITE_API_URL=/api/v1` sont
+   déjà fixés par `frontend/.env.production` (surchargables ici si besoin).
+   `CORS_ALLOWED_ORIGINS` devient facultatif : l'appel est même-origine
+   (le conserver si un autre domaine front est ajouté un jour).
 
 ### 2.5 Migrations et premier démarrage
 Les migrations ne s'exécutent pas automatiquement sur Vercel. Deux options
@@ -79,7 +97,7 @@ Puis : `python manage.py collectstatic --noinput` (si statiques), créer le
 `python manage.py seed_demo` sans comptes).
 
 ### 2.6 Vérifications post-déploiement
-- `GET https://<backend>.vercel.app/api/v1/sante` → `api/base/stockage: ok`.
+- `GET https://<domaine>/api/v1/sante` → `api/base/stockage: ok`.
 - Connexion front → JWT → dépôt d'un PDF 17 Mo → circuit de validation.
 - Cron : appeler manuellement les deux endpoints avec le secret puis
   vérifier `GET /journal`.
@@ -139,8 +157,10 @@ Voir `.env.example` ( Exhaustif, sans valeurs réelles) : `SECRET_KEY`,
 
 ## 5. Points d'attention
 
-- **Le front appelle `VITE_API_URL`** → ex.
-  `https://<backend>.vercel.app/api/v1` (base incluant `/api/v1`).
+- **Le front appelle `VITE_API_URL`** → `/api/v1` en même origine
+  (défaut du build de production via `frontend/.env.production`) ;
+  en développement local, `http://localhost:8000/api/v1` ou le proxy
+  Vite (`/api` → `http://localhost:8000`).
 - Les liens dans les emails et notifications pointent vers **la page front**
   (`URL_FRONT` + `/documents/{id}`), jamais vers l'API ni vers le stockage.
 - Les URL signées expirent après **5 minutes** (B3) : renvoyer
